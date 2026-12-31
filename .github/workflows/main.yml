@@ -59,7 +59,7 @@ jobs:
           cp ${{ github.workspace }}/debs/*.deb ${{ github.workspace }}/ 2>/dev/null || true
 
       - name: Build rootfs
-        run: sudo sh nabu-rootfs_build.sh ${{ matrix.desktop }} ${{ matrix.kernel }}
+        run: sudo bash nabu-rootfs_build.sh ${{ matrix.desktop }} ${{ matrix.kernel }}
 
       - name: Upload rootfs.7z
         uses: actions/upload-artifact@v4.0.0
