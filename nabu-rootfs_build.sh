@@ -1,24 +1,38 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "rootfs can only be built as root"
   exit 1
 fi
 
-VERSION="24.04"
 KERNEL_VER="${2:-6.7-working}"
 DEB_DIR="${DEB_DIR:-/home/runner/work/ubuntu-xiaomi-nabu/ubuntu-xiaomi-nabu/xiaomi-nabu-debs_${KERNEL_VER}}"
+
+TARBALL="ubuntu-base-24.04.5-base-arm64.tar.gz"
+BASE_URL="https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/${TARBALL}"
+
+cleanup() {
+  set +e
+  for m in rootdir/dev/pts rootdir/dev rootdir/proc rootdir/sys rootdir; do
+    mountpoint -q "$m" 2>/dev/null && umount -lf "$m"
+  done
+}
+trap cleanup EXIT
 
 truncate -s 6G rootfs.img
 mkfs.ext4 -F rootfs.img
 mkdir -p rootdir
 mount -o loop rootfs.img rootdir
 
-# 先试 24.04 官方 base 归档；若 404 再看日志里具体 URL
-wget -c "https://cdimage.ubuntu.com/ubuntu-base/releases/${VERSION}/release/ubuntu-base-${VERSION}-base-arm64.tar.gz" || true
-ls -lh ubuntu-base-*-base-arm64.tar.gz
-tar xzf ubuntu-base-*-base-arm64.tar.gz -C rootdir
+if [ ! -s "$TARBALL" ]; then
+  wget --retry-connrefused --tries=5 --waitretry=5 -O "$TARBALL" "$BASE_URL"
+fi
+
+# 确认确实是合法 gzip 归档，防止 404/HTML 误写进 rootfs
+gzip -t "$TARBALL"
+tar -xzf "$TARBALL" -C rootdir
+test -x rootdir/usr/bin/apt || test -x rootdir/bin/apt
 
 mount --bind /dev rootdir/dev
 mount --bind /dev/pts rootdir/dev/pts
@@ -27,7 +41,10 @@ mount --bind /sys rootdir/sys
 
 printf "nameserver 1.1.1.1\n" > rootdir/etc/resolv.conf
 printf "xiaomi-nabu\n" > rootdir/etc/hostname
-printf "127.0.0.1 localhost\n127.0.1.1 xiaomi-nabu\n" > rootdir/etc/hosts
+cat <<'EOF' > rootdir/etc/hosts
+127.0.0.1 localhost
+127.0.1.1 xiaomi-nabu
+EOF
 
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH
 export DEBIAN_FRONTEND=noninteractive
@@ -41,15 +58,14 @@ if [ -f rootdir/lib/systemd/system/pd-mapper.service ]; then
   sed -i '/ConditionKernelVersion/d' rootdir/lib/systemd/system/pd-mapper.service
 fi
 
-if ls "${DEB_DIR}"/*-xiaomi-nabu.deb >/dev/null 2>&1; then
-  cp "${DEB_DIR}"/*-xiaomi-nabu.deb rootdir/tmp/
-  chroot rootdir dpkg -i /tmp/*-xiaomi-nabu.deb || true
-  rm -f rootdir/tmp/*-xiaomi-nabu.deb
-elif ls ./*-xiaomi-nabu.deb >/dev/null 2>&1; then
-  cp ./*-xiaomi-nabu.deb rootdir/tmp/
+shopt -s nullglob
+debs=("${DEB_DIR}"/*-xiaomi-nabu.deb ./*-xiaomi-nabu.deb)
+if [ "${#debs[@]}" -gt 0 ]; then
+  cp "${debs[@]}" rootdir/tmp/
   chroot rootdir dpkg -i /tmp/*-xiaomi-nabu.deb || true
   rm -f rootdir/tmp/*-xiaomi-nabu.deb
 fi
+shopt -u nullglob
 
 chroot rootdir apt-get install -y grub-efi-arm64 || true
 
@@ -62,7 +78,7 @@ mkdir -p rootdir/var/lib/gdm
 touch rootdir/var/lib/gdm/run-initial-setup
 chroot rootdir apt-get clean
 
-umount -lf rootdir/sys rootdir/proc rootdir/dev/pts rootdir/dev rootdir 2>/dev/null || true
+cleanup
 rmdir rootdir 2>/dev/null || true
 
 7zz a -mx=1 rootfs.7z rootfs.img
