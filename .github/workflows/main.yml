@@ -49,7 +49,7 @@ jobs:
           path: ${{ github.workspace }}/debs
 
       - name: Setup QEMU and binfmt
-        run: 
+        run: |
           sudo apt update
           sudo apt install -y unzip qemu-user-binfmt binfmt-support 7zip build-essential gcc-aarch64-linux-gnu bc flex bison kmod bash cpio binutils tar git wget dpkg libssl-dev
           sudo systemctl restart binfmt-support || true
